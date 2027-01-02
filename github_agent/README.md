@@ -16,6 +16,7 @@ github_agent/
 ├── git_ops.py     本地 git 操作层(subprocess 参数列表调用,不经 shell)
 ├── gh_api.py      GitHub REST API 层(仅标准库 urllib,无额外依赖)
 ├── workspace.py   通用工作区工具: bash / read_file / write_file / edit_file / list_dir
+├── feishu_bot.py  飞书适配器(长连接收群消息, 写操作发授权卡片)
 └── README.md
 ```
 
@@ -140,6 +141,43 @@ clone torvalds/linux depth 1 到 linux 目录,列出顶层目录结构
 # 看 issue 并回复
 列出 me/app 的 open issue,把 #3 的正文读出来,写一条排查建议后关闭它
 ```
+
+## 飞书接入(长连接,无需公网 IP)
+
+`feishu_bot.py` 把同一个 agent 循环挂到飞书上:群里 @机器人 发一句话,它就在该群专属工作区里干活,结果用卡片回帖;每次 `commit` / `push` / 删仓库都会先发一张授权卡片,点「允许本次 / 本会话允许 / 拒绝」才执行。
+
+```bash
+pip install lark-oapi                    # 唯一新增依赖
+python -m github_agent.feishu_bot --check   # 离线自检:配置 + 卡片 + 权限层,不联网
+python -m github_agent.feishu_bot           # 启动长连接
+```
+
+飞书开放平台配置:
+
+1. 创建**企业自建应用** → 添加「机器人」能力。
+2. 权限:`im:message`、`im:message:send_as_bot`。
+3. 事件与回调 → 订阅方式选**长连接**,添加事件 `im.message.receive_v1`(卡片按钮回调走同一通道)。
+4. 创建版本并发布 → 把机器人拉进群,`@机器人 列出 me/app 仓库的 open issue`。
+
+`.env` 需要新增(见 `.env.example`):
+
+```ini
+FEISHU_APP_ID=cli_xxx
+FEISHU_APP_SECRET=xxx
+# FEISHU_ALLOWED_CHATS=oc_aaa,oc_bbb     # 白名单,留空=不限制
+# FEISHU_WORKSPACE_ROOT=./feishu_workspaces
+# FEISHU_APPROVAL_TIMEOUT=300            # 授权卡片等待秒数,超时按拒绝
+# FEISHU_AUTO_APPROVE=0                  # =1 跳过所有审批(危险)
+```
+
+群内命令:`/reset` 清空本群历史、`/status` 看工作区与审批状态、`/help`。
+
+行为要点:
+
+* **会话隔离** — 每个 `chat_id` 有自己的 messages 与工作区目录;`G.WORKDIR` 是进程级全局,所以任务串行执行(第二个任务排队,不会串改目录)。
+* **无人值守安全** — 等待授权超时即拒绝,不会静默执行写操作;`--auto-approve` / `FEISHU_AUTO_APPROVE=1` 才会全放行。
+* **事件重推去重** — 按 `message_id` 去重;事件回调立刻返回,agent 在后台线程跑,进度卡片完成后原地更新。
+* 只处理文本消息;卡片正文上限约 9000 字符,超长会截断并提示。
 
 ## 自检与测试
 
